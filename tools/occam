@@ -1,0 +1,37 @@
+#!/bin/sh -e
+# occam - Occam's tool. Built on KISS (MIT)
+[ "$1" = new ] || { echo "usage: occam
+new NAME VERSION URL"; exit 1; }
+n=$2 v=$3 u=$4
+d=/var/repos/occam/occam/$n
+mkdir -p "$d"; cd "$d"
+echo "$v 1" > version
+echo "$u" > sources
+t=$(mktemp -d)
+curl -fL -o "$t/src" "$u"
+mkdir "$t/x"; tar xf "$t/src" -C "$t/x" --strip-components=1
+if [ -f "$t/x/meson.build" ]; then
+  b='meson setup -Dprefix=/usr output
+ninja -C output
+DESTDIR="$1" ninja -C output install';
+dep=meson
+elif [ -f "$t/x/CMakeLists.txt" ];
+then
+  b='cmake -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+DESTDIR="$1" cmake --install build';
+dep=cmake
+elif [ -f "$t/x/configure" ]; then
+  b='autoreconf -fi
+./configure --prefix=/usr
+make
+make DESTDIR="$1" install'
+else
+  b='make
+make PREFIX=/usr DESTDIR="$1" install'
+fi
+rm -rf "$t"
+printf '#!/bin/sh -e\n%s\n' "$b" > build; chmod +x build
+[ -n "$dep" ] && echo "$dep make" > depends
+kiss c "$n"
+echo "Recipe written to $d:"; cat build
