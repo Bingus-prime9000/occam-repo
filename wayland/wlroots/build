@@ -7,7 +7,7 @@ meson setup \
     -Ddefault_library=both \
     -Dexamples=false \
     -Dxcb-errors=disabled \
-    -Drenderers=gles2 \
+    -Drenderers= \
     build
 
 ninja -C build

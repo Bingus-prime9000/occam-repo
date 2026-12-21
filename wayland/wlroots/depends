@@ -7,7 +7,6 @@ libseat
 libudev-zero
 libxkbcommon
 linux-headers make
-mesa
 meson make
 pixman
 wayland
