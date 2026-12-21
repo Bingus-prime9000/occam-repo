@@ -1,7 +1,12 @@
-#!/bin/sh -e
+#!/bin/sh -e 
+if [ "$1" = save ]; then 
+  cd /var/repos/occam && git add -A && git commit -m "${2:-Update recipes}" 
+&& git push 
+  exit 
+fi
 # occam - Occam's tool. Built on KISS (MIT)
 [ "$1" = new ] || { echo "usage: occam
-new NAME VERSION URL"; exit 1; }
+new NAME VERSION URL | occam save [message]"; exit 1; }
 n=$2 v=$3 u=$4
 d=/var/repos/occam/occam/$n
 mkdir -p "$d"; cd "$d"
