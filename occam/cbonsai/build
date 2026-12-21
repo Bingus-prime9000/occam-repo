@@ -1,0 +1,3 @@
+#!/bin/sh -e
+make cbonsai
+install -Dm755 cbonsai "$1/usr/bin/cbonsai"
