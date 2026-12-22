@@ -1,0 +1,9 @@
+#!/bin/sh -e 
+mkdir -p "$1/usr/lib/firefox" "$1/usr/bin" 
+cp -R ./* "$1/usr/lib/firefox" 
+cd "$1/usr/lib/firefox" 
+rm -rf crashreporter crashhelper  minidump-analyzer pingsender updater  updater.ini update-settings.ini 
+ln -s /usr/lib/firefox/firefox "$1/usr/bin/firefox" 
+mkdir -p distribution 
+echo '{"policies":{"DisableTelemetry":true,"DisablePocket":true,"DisableFirefoxStudies":true,"DisableAppUpdate":true}}' > distribution/policies.json 
+
