@@ -1,4 +1,5 @@
 #!/bin/sh -e 
+[ "$1" = fit ] && { shift; exec occam-fit "$@"; }
 if [ "$1" = save ]; then 
   cd /var/repos/occam && git add -A && git commit -m "${2:-Update recipes}" && git push 
   exit 
