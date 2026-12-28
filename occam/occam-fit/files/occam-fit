@@ -92,7 +92,7 @@ awk -v maps="$T/map" -v paths="$T/paths" -v gen="$G" '
     else if (p ~ /^drivers\/nvme/) g = "nvme"
     else if (p ~ /^drivers\/ata/) g = "sata"
     else if (p ~ /^drivers\/(mmc|memstick|misc\/cardreader)/) g = "sdcard"
-    else if (p ~ /^drivers\/(usb\/(host|storage|core)|hid\/usbhid|virtio|block|scsi)/) g = "needed"
+    else if (p ~ /^drivers\/(usb\/(host|storage|core)|hid\/usbhid|virtio|block|scsi|pci\/controller)/) g = "needed"
     else if (p ~ /^drivers\/acpi\/(ac|battery)$/) g = "battery"
     else if (p ~ /^drivers\/(acpi|input\/(serio|keyboard)|firmware)/) g = "needed"
     else if (p ~ /i2c-i801/) g = "other"
@@ -129,14 +129,32 @@ echo "Devices found:"
 if has wifi && ask wifi "Wi-Fi ($(names wifi))"; then want m $(drivers wifi); want y WLAN RFKILL; net=1
   has wifi && names wifi | grep -q rtw89 && ask wifibuf "Half-size Wi-Fi buffers (saves about 4 MB, big downloads may be slower)" && rxbd=128; fi
 if has wired && ask wired "Wired network ($(names wired))"; then want y $(drivers wired); net=1; fi
-has graphics && ask graphics "Graphics driver, needed for a desktop ($(names graphics))" && want y $(drivers graphics)
+basic=; case " $(cat "${CMDLINE:-/proc/cmdline}") " in *" nomodeset "*) basic=y;; esac
+if has graphics; then
+  [ "$basic" ] && echo "  You are using basic graphics (nomodeset). The new kernel will too."
+  ask graphics "Graphics driver, needed for a desktop ($(names graphics))" && { want y $(drivers graphics); gfx=y; }
+  [ "$gfx" ] && ask accel "GPU acceleration (faster drawing, but needs Mesa, which takes hours to build)" && accel=y
+fi
 ls "$SYS"/bus/pci/devices/*/class 2>/dev/null | xargs grep -ql '^0x04' && ask sound "Sound" ym &&
   want "$a" $(drivers sound) SOUND SND SND_HDA_INTEL SND_HDA_CODEC_REALTEK SND_HDA_CODEC_ALC269 SND_HDA_CODEC_HDMI SND_HDA_CODEC_HDMI_INTEL
 ls "$SYS/bus/acpi/devices" 2>/dev/null | grep -q PNP0C0A && ask battery "Battery level" && want y ACPI_AC ACPI_BATTERY
 grep -q 'icE0isc01ip01' "$T/ids" && ask bluetooth "Bluetooth" &&
   want m $(drivers bluetooth) BT BT_BREDR BT_LE BT_HIDP BT_HCIBTUSB BT_HCIBTUSB_RTL
 grep -q 'ic0Eisc01' "$T/ids" && ask webcam "Webcam" ym && { want y MEDIA_SUPPORT MEDIA_USB_SUPPORT MEDIA_CAMERA_SUPPORT; want "$a" USB_VIDEO_CLASS; }
-has touchpad && ask touchpad "Touchpad ($(names touchpad))" && want y $(drivers touchpad) HID_MULTITOUCH
+# a real touchpad: on the I2C bus (most new laptops), or one that already gave its name
+pad=; cat "$SYS"/class/input/*/name 2>/dev/null | grep -qiE 'touchpad|trackpad|clickpad|glidepoint' && pad=y
+grep -qE '^acpi:.*(PNP|ACPI)0C50' "$T/ids" && pad=i2c
+[ "$pad" ] && ask touchpad "Touchpad" && {
+  want y $(drivers touchpad) INPUT_MOUSE MOUSE_PS2 HID_MULTITOUCH
+  if [ $pad = i2c ]; then
+    want y I2C_HID I2C_HID_ACPI I2C_DESIGNWARE_CORE I2C_DESIGNWARE_PLATFORM PINCTRL
+    case $(cat /proc/cpuinfo) in
+      *GenuineIntel*) want y X86_INTEL_LPSS MFD_INTEL_LPSS_PCI MFD_INTEL_LPSS_ACPI
+        drivers touchpad | grep -q PINCTRL_ || want y $(sed -n 's/^config \(PINCTRL_[A-Z]*\)$/\1/p' "$W/drivers/pinctrl/intel/Kconfig");;
+      *AuthenticAMD*) want y X86_AMD_PLATFORM_DEVICE PINCTRL_AMD;;
+    esac
+  fi; }
+[ "$pad" ] || sed -i 's/^touchpad /other /' "$T/found" # chips that can do more than touchpads
 has sdcard && ask sdcard "SD card reader ($(names sdcard))" ym && want "$a" $(drivers sdcard) MMC_BLOCK
 case $root in
   */nvme/*) want y $(drivers nvme) BLK_DEV_NVME; nvme=1;;
@@ -152,9 +170,11 @@ case $root in
   */ata[0-9]*) want y $(drivers sata) ATA SATA_AHCI;;
   *) has sata && ask sata "Internal SATA drive (Occam is not on it)" && want y $(drivers sata);;
 esac
+case $root in */pci1[0-9a-f][0-9a-f][0-9a-f][0-9a-f]:*) want y VMD;; esac # Intel VMD: the drive sits behind it
 case $root in */mmc*) want y $(drivers sdcard) MMC MMC_BLOCK;; esac
 has laptop && ask laptop "Laptop extras ($(names laptop))" && want y $(drivers laptop)
 has other && ask other "Other chips ($(names other))" && want y $(drivers other)
+[ "$basic" ] && ram="$ram nomodeset"
 echo "Features:"
 ask spare "Give freed memory back right away (idle RAM stays low and steady, heavy work up to 6% slower)" && spare=y
 ask native "Tune for this exact processor (packages you build may not run on other computers)" && { native=y; want y X86_NATIVE_CPU; }
@@ -293,7 +313,7 @@ if ! grep -q "vmlinuz-$V-fit " "$CFG"; then
   awk -v i="$img" -v k="vmlinuz-$V-fit" -v ram="$ram" '
     /^menuentry/ { b = ""; on = 1 }
     on { if (index($0, i " ")) { hit = 1; p = index($0, i); $0 = substr($0, 1, p-1) k substr($0, p + length(i))
-           gsub(/ (nvme\.max_host_mem_size_mb|swiotlb|[ditu]hash_entries)=[0-9]*/, ""); if (ram != "") $0 = $0 " " ram }
+           gsub(/ (nvme\.max_host_mem_size_mb|swiotlb|[ditu]hash_entries)=[0-9]*/, ""); gsub(/ nomodeset/, ""); if (ram != "") $0 = $0 " " ram }
          if (/^menuentry/) $0 = "menuentry \"Occam (fit)\" {"
          b = b $0 "\n" }
     on && /^}/ { on = 0; if (hit) { printf "%s", b; exit } }' "$CFG" > "$T/entry"
@@ -307,7 +327,7 @@ if ! grep -q "vmlinuz-$V-fit " "$CFG"; then
     cat "$T/cfg" "$T/entry" > "$CFG.new" && cp "$CFG" "$CFG.bak" && mv "$CFG.new" "$CFG"
   else echo "Kernel is in /boot, but I could not add a boot entry. Add one by hand."; fi
 else # already there: only refresh the memory settings on its line
-  awk -v k="vmlinuz-$V-fit " -v ram="$ram" 'index($0, k) { gsub(/ (nvme\.max_host_mem_size_mb|swiotlb|[ditu]hash_entries)=[0-9]*/, ""); if (ram != "") $0 = $0 " " ram } { print }' "$CFG" > "$CFG.new" &&
+  awk -v k="vmlinuz-$V-fit " -v ram="$ram" 'index($0, k) { gsub(/ (nvme\.max_host_mem_size_mb|swiotlb|[ditu]hash_entries)=[0-9]*/, ""); gsub(/ nomodeset/, ""); if (ram != "") $0 = $0 " " ram } { print }' "$CFG" > "$CFG.new" &&
     [ "$(wc -l < "$CFG.new")" = "$(wc -l < "$CFG")" ] && cp "$CFG" "$CFG.bak" && mv "$CFG.new" "$CFG"
 fi
 if [ "$spare" ]; then
@@ -317,6 +337,10 @@ N=/etc/profile.d/zz-occam-fit.sh
 if [ "$native" ]; then
   mkdir -p /etc/profile.d; { echo '# written by occam fit'; echo 'export CFLAGS="-O2 -pipe -march=native"'; echo 'export CXXFLAGS="$CFLAGS"'; } > $N
 else rm -f $N; fi
+if has graphics; then # used by the desktop, and by kiss to find the Mesa recipe
+  mkdir -p /etc/profile.d
+  if [ "$accel" ]; then echo 'export OCCAM_GPU=y'; else echo 'export WLR_RENDERER=pixman'; fi > /etc/profile.d/occam-gpu.sh
+fi
 if [ "$fw" ]; then # keep what this kernel's drivers can ask for, and the licences
   L=${L:-/usr/lib/modules/$V-fit}
   { find "$L" -name '*.ko' -exec cat {} +; cat "$L/modules.builtin.modinfo"; } | tr '\0' '\n' |
@@ -333,3 +357,5 @@ sync
 ls -lh "/boot/vmlinuz-$V-fit"
 echo "Done. Reboot and pick \"Occam (fit)\". Your other entries are untouched."
 echo "Then run: occam-fit compare"
+[ "$accel" ] && [ ! -e /usr/lib/libgbm.so ] && echo "For GPU acceleration, log in again and run: kiss b mesa && kiss b wlroots"
+exit 0

@@ -2,12 +2,15 @@
 
 export DESTDIR="$1"
 
+# Draw with the graphics chip only when Mesa is installed. Otherwise pixman does it.
+gpu=; pkg-config --exists egl gbm glesv2 && gpu=gles2
+
 meson setup \
     -Dprefix=/usr \
     -Ddefault_library=both \
     -Dexamples=false \
     -Dxcb-errors=disabled \
-    -Drenderers= \
+    -Drenderers="$gpu" \
     build
 
 ninja -C build
