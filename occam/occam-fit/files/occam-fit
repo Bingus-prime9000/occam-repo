@@ -4,11 +4,10 @@
 #   occam-fit ask      forget saved answers and ask again
 #   occam-fit detect   only list what was found
 #   occam-fit compare  memory before and after
-V=${V:-7.1.8}
+V=${V:-7.3.9}                                # the kernel to build. kiss updates this script, and this with it
 SRC=${SRC:-/sources/linux-$V.tar.xz}         # clean kernel source
 W=${W:-/sources/fit/linux-$V}                # our own build folder
-G=${G:-/sources/iso/linux-$V/.config}        # general kernel: config
-M=${M:-/occam/usr/lib/modules/$V-iso}        # general kernel: modules
+# G and M are the general kernel's config and modules. Any version will do, it is only used as a map.
 SYS=${SYS:-/sys}
 D=${D:-/var/lib/occam-fit}
 CFG=${CFG:-/boot/grub/grub.cfg}
@@ -24,8 +23,25 @@ case $1 in
   detect|'') ;;
   *) sed -n '3,6s/^# *//p' "$0"; exit 1;;
 esac
-[ -f "$M/modules.alias" ] || die "no general kernel in $M yet"
-[ -f "$G" ] || die "no general config at $G"
+if [ ! "$M" ]; then
+  for m in /occam/usr/lib/modules/*-iso /usr/lib/modules/*-iso; do [ -f "$m/modules.alias" ] && M=$m; done
+fi
+v=${M##*/}; v=${v%-iso}
+[ "$G" ] || for g in "/sources/iso/linux-$v/.config" /occam/boot/config-iso /boot/config-iso; do [ -f "$g" ] && G=$g; done
+[ -f "$M/modules.alias" ] || die "could not find the general kernel's modules (/usr/lib/modules/*-iso)"
+[ -f "$G" ] || die "could not find the general kernel's config (/boot/config-iso)"
+miss=
+for c in flex bison bc perl; do command -v $c > /dev/null || miss="$miss $c"; done
+[ -f /usr/include/gelf.h ] || miss="$miss libelf"
+[ "$miss" ] && die "building a kernel needs a few more packages. Run: kiss b$miss"
+if [ ! -f "$W/Makefile" ] && [ ! -f "$SRC" ]; then
+  U=https://cdn.kernel.org/pub/linux/kernel/v${V%%.*}.x
+  echo "Downloading the kernel source (about 150 MB)..."
+  mkdir -p "${SRC%/*}" && curl -fL -o "$SRC.part" "$U/linux-$V.tar.xz" || die "download failed"
+  want=$(curl -fsSL "$U/sha256sums.asc" | awk -v f="linux-$V.tar.xz" '$2 == f { print $1 }')
+  [ "$(sha256sum "$SRC.part" | cut -d' ' -f1)" = "$want" ] || die "the download is damaged, run this again"
+  mv "$SRC.part" "$SRC"
+fi
 if [ ! -f "$W/Makefile" ]; then
   echo "Unpacking the kernel source..."
   mkdir -p "$W" && tar xf "$SRC" -C "$W" --strip-components=1 || die "unpacking failed"
@@ -110,7 +126,8 @@ ram=''
 echo
 echo "Enter means no. y = always there, m = loaded only when used."
 echo "Devices found:"
-if has wifi && ask wifi "Wi-Fi ($(names wifi))"; then want m $(drivers wifi); want y WLAN RFKILL; net=1; fi
+if has wifi && ask wifi "Wi-Fi ($(names wifi))"; then want m $(drivers wifi); want y WLAN RFKILL; net=1
+  has wifi && names wifi | grep -q rtw89 && ask wifibuf "Half-size Wi-Fi buffers (saves about 4 MB, big downloads may be slower)" && rxbd=128; fi
 if has wired && ask wired "Wired network ($(names wired))"; then want y $(drivers wired); net=1; fi
 has graphics && ask graphics "Graphics driver, needed for a desktop ($(names graphics))" && want y $(drivers graphics)
 ls "$SYS"/bus/pci/devices/*/class 2>/dev/null | xargs grep -ql '^0x04' && ask sound "Sound" ym &&
@@ -126,6 +143,11 @@ case $root in
   *) has nvme && ask nvme "Internal NVMe drive (Occam is not on it)" && { want y $(drivers nvme); nvme=1; };;
 esac
 [ "$nvme" ] && ask hmb "Stop the NVMe drive borrowing RAM (saves up to 64 MB, slower drive)" && ram='nvme.max_host_mem_size_mb=0'
+# Linux sets aside 64 MB for devices that cannot reach high memory. Start with 4 MB and let it grow.
+want y SWIOTLB_DYNAMIC; ram="${ram:+$ram }swiotlb=2048"
+# With lots of RAM, Linux makes file and network lookup tables big enough for a server. Use small ones.
+[ "$(awk '/^MemTotal/ { print $2 }' /proc/meminfo)" -gt 1048576 ] &&
+  ram="$ram dhash_entries=65536 ihash_entries=32768 thash_entries=4096 uhash_entries=1024"
 case $root in
   */ata[0-9]*) want y $(drivers sata) ATA SATA_AHCI;;
   *) has sata && ask sata "Internal SATA drive (Occam is not on it)" && want y $(drivers sata);;
@@ -134,6 +156,13 @@ case $root in */mmc*) want y $(drivers sdcard) MMC MMC_BLOCK;; esac
 has laptop && ask laptop "Laptop extras ($(names laptop))" && want y $(drivers laptop)
 has other && ask other "Other chips ($(names other))" && want y $(drivers other)
 echo "Features:"
+ask spare "Give freed memory back right away (idle RAM stays low and steady, heavy work up to 6% slower)" && spare=y
+ask native "Tune for this exact processor (packages you build may not run on other computers)" && { native=y; want y X86_NATIVE_CPU; }
+FWD=${FWD:-/usr/lib/firmware}
+[ -f "$FWD/WHENCE" ] && [ -f /boot/config-iso ] &&
+  ask fw "Delete firmware for hardware you don't have (up to 90 MB of disk, new hardware needs it back from the ISO)" && fw=y
+ask src "Keep the kernel build folder (rebuilds are faster, but it takes about 2 GB)" || nosrc=y
+ask tiny "Extreme: tiny memory allocator, no crash details (saves a few MB more, experimental)" && { tiny=y; [ "$rxbd" ] && rxbd=64; }
 ask sleep "Sleep" && want y SUSPEND
 grep -q '^/' /proc/swaps && ask swap "Swap (you use it now)" && want y SWAP
 ask sandbox "Browser security sandbox (yes if you use Firefox)" && want y SECCOMP NAMESPACES USER_NS PID_NS NET_NS IPC_NS UTS_NS
@@ -148,7 +177,7 @@ has vm && ask vm "Running virtual machines ($(names vm))" ym && { want y VIRTUAL
 want y 64BIT SMP RELOCATABLE RANDOMIZE_BASE STACKPROTECTOR STACKPROTECTOR_STRONG CPU_MITIGATIONS \
   EFI EFI_STUB PARTITION_ADVANCED EFI_PARTITION MSDOS_PARTITION MODULES MODULE_UNLOAD PRINTK BUG MULTIUSER \
   BLOCK BLK_DEV BLK_DEV_WRITE_MOUNTED BINFMT_ELF BINFMT_SCRIPT SHMEM TMPFS DEVTMPFS DEVTMPFS_MOUNT \
-  PROC_FS PROC_SYSCTL SYSFS SYSVIPC FUTEX EPOLL SIGNALFD TIMERFD EVENTFD POSIX_TIMERS FILE_LOCKING \
+  PROC_FS SYSCTL SYSFS SYSVIPC FUTEX EPOLL SIGNALFD TIMERFD EVENTFD POSIX_TIMERS FILE_LOCKING \
   INOTIFY_USER UEVENT_HELPER FW_LOADER CC_OPTIMIZE_FOR_SIZE NO_HZ_IDLE HIGH_RES_TIMERS \
   PCI PCIEPORTBUS PCI_MSI ACPI ACPI_EC ACPI_BUTTON ACPI_FAN ACPI_THERMAL THERMAL CPU_FREQ CPU_IDLE \
   RTC_CLASS RTC_DRV_CMOS DMI DMIID SCSI BLK_DEV_SD USB_SUPPORT USB USB_PCI USB_XHCI_HCD USB_XHCI_PCI \
@@ -231,7 +260,15 @@ cpus=$(sed 's/.*[-,]//' "$SYS/devices/system/cpu/possible"); cpus=$((cpus + 1));
 printf 'CONFIG_NR_CPUS=%s\nCONFIG_LOCALVERSION="-fit"\n' "$cpus" >> "$D/fit.frag"
 
 cd "$W" || exit 1
+rx=drivers/net/wireless/realtek/rtw89/pci.h
+grep -q "RTW89_PCI_RXBD_NUM_MAX[[:space:]]*${rxbd:-256}$" $rx || sed -i "s/^\(#define RTW89_PCI_RXBD_NUM_MAX[[:space:]]*\)[0-9]*$/\1${rxbd:-256}/" $rx
 make KCONFIG_ALLCONFIG="$D/fit.frag" allnoconfig > "$T/log" 2>&1 || { tail "$T/log"; die "config failed"; }
+if [ "$tiny" ]; then # EXPERT only unlocks these; everything else keeps the value it has
+  printf 'CONFIG_%s\n' EXPERT=y SLUB_TINY=y LOG_BUF_SHIFT=15 SLUB_DEBUG=n DEBUG_BUGVERBOSE=n KALLSYMS=n COREDUMP=n \
+    ELF_CORE=n IO_URING=n VM_EVENT_COUNTERS=n DEBUG_MEMORY_INIT=n X86_DEBUG_FPU=n DEBUG_MISC=n RCU_TRACE=n SND_PROC_FS=n \
+    SND_HDA_CODEC_HDMI_NVIDIA=n SND_HDA_CODEC_HDMI_NVIDIA_MCP=n SND_HDA_CODEC_HDMI_ATI=n SND_HDA_CODEC_HDMI_TEGRA=n SND_HDA_CODEC_HDMI_SIMPLE=n >> .config
+  make olddefconfig > "$T/log" 2>&1 && grep -q '^CONFIG_SLUB_TINY=y' .config || { tail "$T/log"; die "config failed"; }
+fi
 echo
 sort -u "$T/want" | while read -r o v; do
   grep -q "^CONFIG_$o=" .config && continue
@@ -256,14 +293,42 @@ if ! grep -q "vmlinuz-$V-fit " "$CFG"; then
   awk -v i="$img" -v k="vmlinuz-$V-fit" -v ram="$ram" '
     /^menuentry/ { b = ""; on = 1 }
     on { if (index($0, i " ")) { hit = 1; p = index($0, i); $0 = substr($0, 1, p-1) k substr($0, p + length(i))
-           gsub(/ nvme\.max_host_mem_size_mb=[0-9]*/, ""); if (ram != "") $0 = $0 " " ram }
+           gsub(/ (nvme\.max_host_mem_size_mb|swiotlb|[ditu]hash_entries)=[0-9]*/, ""); if (ram != "") $0 = $0 " " ram }
          if (/^menuentry/) $0 = "menuentry \"Occam (fit)\" {"
          b = b $0 "\n" }
     on && /^}/ { on = 0; if (hit) { printf "%s", b; exit } }' "$CFG" > "$T/entry"
   if [ "$(grep -c "$V-fit " "$T/entry")" = 1 ]; then
-    cat "$CFG" "$T/entry" > "$CFG.new" && cp "$CFG" "$CFG.bak" && mv "$CFG.new" "$CFG"
+    # older fit kernels stay in the menu, with their version in the name
+    awk '/^menuentry "Occam \(fit\)"/ { t = $0; next }
+      t { if (match($0, /vmlinuz-[0-9.]+-fit/)) { sub(/\(fit\)/, "(fit, older " substr($0, RSTART + 8, RLENGTH - 12) ")", t) }
+          b = b $0 "\n"; if (/^}/) { printf "%s\n%s", t, b; t = b = "" }; next }
+      { print } END { if (t) printf "%s\n%s", t, b }' "$CFG" > "$T/cfg"
+    [ "$(wc -l < "$T/cfg")" = "$(wc -l < "$CFG")" ] || cp "$CFG" "$T/cfg"
+    cat "$T/cfg" "$T/entry" > "$CFG.new" && cp "$CFG" "$CFG.bak" && mv "$CFG.new" "$CFG"
   else echo "Kernel is in /boot, but I could not add a boot entry. Add one by hand."; fi
+else # already there: only refresh the memory settings on its line
+  awk -v k="vmlinuz-$V-fit " -v ram="$ram" 'index($0, k) { gsub(/ (nvme\.max_host_mem_size_mb|swiotlb|[ditu]hash_entries)=[0-9]*/, ""); if (ram != "") $0 = $0 " " ram } { print }' "$CFG" > "$CFG.new" &&
+    [ "$(wc -l < "$CFG.new")" = "$(wc -l < "$CFG")" ] && cp "$CFG" "$CFG.bak" && mv "$CFG.new" "$CFG"
 fi
+if [ "$spare" ]; then
+  mkdir -p /etc/sysctl.d && echo 'vm.percpu_pagelist_high_fraction = 100000' > /etc/sysctl.d/occam-fit.conf
+else rm -f /etc/sysctl.d/occam-fit.conf; fi
+N=/etc/profile.d/zz-occam-fit.sh
+if [ "$native" ]; then
+  mkdir -p /etc/profile.d; { echo '# written by occam fit'; echo 'export CFLAGS="-O2 -pipe -march=native"'; echo 'export CXXFLAGS="$CFLAGS"'; } > $N
+else rm -f $N; fi
+if [ "$fw" ]; then # keep what this kernel's drivers can ask for, and the licences
+  L=${L:-/usr/lib/modules/$V-fit}
+  { find "$L" -name '*.ko' -exec cat {} +; cat "$L/modules.builtin.modinfo"; } | tr '\0' '\n' |
+    LC_ALL=C grep -a -o 'firmware=[A-Za-z0-9_./*?+-]*$' | sed 's/^firmware=//; s/^\(iwlwifi-.*-\)[0-9]*\.ucode$/\1*.ucode/' | sort -u |
+    while read -r w; do for f in "$FWD"/$w; do [ -e "$f" ] && { echo "$f"; readlink -f "$f"; }; done; done | sort -u > "$T/keep"
+  if [ -s "$T/keep" ]; then
+    find "$FWD" \( -type f -o -type l \) | grep -vxF -f "$T/keep" | grep -v -E '/(WHENCE|LICEN[CS]E[^/]*|LICENSES/.*|regulatory\.db.*)$' |
+      while read -r f; do rm -f "$f"; done
+    find "$FWD" -depth -type d -exec rmdir {} \; 2>/dev/null; echo "Firmware is now $(du -sm "$FWD" | cut -f1) MB."
+  fi
+fi
+if [ "$nosrc" ]; then cd /; case $W in /sources/fit/linux-[0-9]*) rm -rf "$W";; esac; fi
 sync
 ls -lh "/boot/vmlinuz-$V-fit"
 echo "Done. Reboot and pick \"Occam (fit)\". Your other entries are untouched."

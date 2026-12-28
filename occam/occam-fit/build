@@ -1,0 +1,4 @@
+#!/bin/sh -e
+mkdir -p "$1/usr/bin"
+cp occam-fit "$1/usr/bin/occam-fit"
+chmod 755 "$1/usr/bin/occam-fit"
