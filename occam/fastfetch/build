@@ -2,3 +2,5 @@
 cmake -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 DESTDIR="$1" cmake --install build
+mkdir -p "$1/etc/xdg/fastfetch" 
+cp occam.txt config.jsonc "$1/etc/xdg/fastfetch/"

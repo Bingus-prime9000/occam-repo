@@ -1,0 +1,4 @@
+{
+  "logo": { "type": "file", "source": "/etc/xdg/fastfetch/occam.txt", "color": { "1": "white" } },
+  "modules": [ "title", "separator", "os", "host", "kernel", "uptime", "packages", "shell", "display", "wm", "terminal", "cpu", "gpu", "memory", "swap", "disk", "battery", "break", "colors" ]
+}
