@@ -1,0 +1,9 @@
+#!/bin/sh -e
+# Puts this computer's processor update in /boot/ucode.img. The boot entry hands it to the kernel,
+# which loads it as it starts. Nothing is stored in the processor: it is gone when you turn off.
+mkdir -p "$1/boot" "$1/usr/lib/occam" "$1/usr/share/licenses/microcode"
+cp mkucode "$1/usr/lib/occam/mkucode"
+chmod 755 "$1/usr/lib/occam/mkucode"
+cp intel/license "$1/usr/share/licenses/microcode/intel"
+# no update for this processor (or a virtual machine) is fine, the boot entry skips a missing file
+sh ./mkucode this intel/intel-ucode amd "$1/boot/ucode.img" || :

@@ -29,6 +29,7 @@ fi
 v=${M##*/}; v=${v%-iso}
 [ "$G" ] || for g in "/sources/iso/linux-$v/.config" /occam/boot/config-iso /boot/config-iso; do [ -f "$g" ] && G=$g; done
 [ -f "$M/modules.alias" ] || die "could not find the general kernel's modules (/usr/lib/modules/*-iso)"
+if [ "$1" != detect ]; then # only listing hardware needs no build tools and no source
 [ -f "$G" ] || die "could not find the general kernel's config (/boot/config-iso)"
 miss=
 for c in flex bison bc perl; do command -v $c > /dev/null || miss="$miss $c"; done
@@ -45,6 +46,7 @@ fi
 if [ ! -f "$W/Makefile" ]; then
   echo "Unpacking the kernel source..."
   mkdir -p "$W" && tar xf "$SRC" -C "$W" --strip-components=1 || die "unpacking failed"
+fi
 fi
 T=$(mktemp -d) || exit 1
 trap 'rm -rf "$T"' EXIT
@@ -66,8 +68,9 @@ done < "$T/known" | tr - _ | sort -u > "$T/mods"
 set +f
 
 # folder and kernel option for each driver found: "group driver OPTION"
+# The options come from the source's Makefiles. detect can do without them, and leaves that column out.
 cat "$M/modules.order" "$M/modules.builtin" | sed 's/^kernel\///; s/\.k\{0,1\}o$//' > "$T/paths"
-(cd "$W" && find arch/x86 drivers sound net fs crypto lib \( -name Makefile -o -name Kbuild \) -exec awk '
+[ ! -f "$W/Makefile" ] || (cd "$W" && find arch/x86 drivers sound net fs crypto lib \( -name Makefile -o -name Kbuild \) -exec awk '
   { while (/\\$/) { sub(/\\$/, ""); if ((getline l) <= 0) break; $0 = $0 " " l } }
   /^[ \t]*obj-\$\(CONFIG_[A-Za-z0-9_]+\)/ {
     s = $0; sub(/^[^(]*\(CONFIG_/, "", s); sub(/\).*/, "", s)
@@ -102,7 +105,10 @@ awk -v maps="$T/map" -v paths="$T/paths" -v gen="$G" '
     else if (p ~ /^(crypto|lib|arch|fs|net)/) next
     print g, $1, o
   }' "$T/mods" | sort > "$T/found"
-if [ "$1" = detect ]; then column -t "$T/found" 2>/dev/null || cat "$T/found"; exit; fi
+if [ "$1" = detect ]; then
+  [ -f "$W/Makefile" ] && [ -f "$G" ] || { cut -d' ' -f1,2 "$T/found" > "$T/short"; mv "$T/short" "$T/found"; }
+  column -t "$T/found" 2>/dev/null || cat "$T/found"; exit
+fi
 
 # ---- questions: Enter means no ----
 touch "$D/answers"; : > "$T/want"
@@ -190,7 +196,10 @@ ask exfat "exFAT drives and SD cards" ym && want "$a" EXFAT_FS NLS_UTF8
 ask ntfs "Windows (NTFS) drives" ym && want "$a" NTFS3_FS NLS_UTF8
 ask cdrom "CDs and DVDs" ym && want "$a" BLK_DEV_SR ISO9660_FS
 ask ipv6 "IPv6" && want y IPV6
-has vm && ask vm "Running virtual machines ($(names vm))" ym && { want y VIRTUALIZATION; want "$a" $(drivers vm); }
+case $(grep -m1 '^flags' /proc/cpuinfo) in # ask the processor: the general kernel has no KVM to find it by
+  *' vmx'*) kvm=KVM_INTEL;; *' svm'*) kvm=KVM_AMD;; *) kvm=;;
+esac
+[ "$kvm" ] && ask vm "Running virtual machines ($kvm)" ym && { want y VIRTUALIZATION; want "$a" KVM $kvm; vm=y; }
 [ "$net" ] || { printf 'You said no to all networking. Really continue? [y/N] '; read -r a < "${TTY:-/dev/tty}"; [ "$a" = y ] || exit 1; }
 
 # ---- what every computer needs ----
@@ -204,6 +213,10 @@ want y 64BIT SMP RELOCATABLE RANDOMIZE_BASE STACKPROTECTOR STACKPROTECTOR_STRONG
   USB_STORAGE EXT4_FS FAT_FS VFAT_FS NLS_CODEPAGE_437 NLS_ISO8859_1 TTY VT VT_CONSOLE UNIX98_PTYS \
   INPUT INPUT_KEYBOARD KEYBOARD_ATKBD SERIO SERIO_I8042 INPUT_EVDEV HID_SUPPORT HID HID_GENERIC USB_HID \
   DRM DRM_FBDEV_EMULATION DRM_SIMPLEDRM SYSFB_SIMPLEFB FRAMEBUFFER_CONSOLE NET UNIX INET PACKET NETDEVICES
+# Safety that Linux has on by default, but starting from nothing turns off: guard pages around kernel stacks,
+# syncookies, random places for kernel memory, checked jumps. RTC_SYSTOHC saves the right time to the
+# computer's clock. BLK_DEV_INITRD lets the kernel read processor updates from /boot/ucode.img.
+want y VMAP_STACK SYN_COOKIES RANDOMIZE_MEMORY X86_KERNEL_IBT RTC_SYSTOHC BLK_DEV_INITRD
 want y $(drivers needed)
 want y $(sed -n 's/^config \(MITIGATION_[A-Z0-9_]*\)$/\1/p' "$W/arch/x86/Kconfig" | grep -v -e CALL_DEPTH -e SLS -e VMSCAPE)
 case $(cat /proc/cpuinfo) in
@@ -277,6 +290,8 @@ END { for (n = 1; n <= NR; n++) add(w[n], val[n])
 AWK
 awk -v W="$W" -v G="$G" -f "$T/deps.awk" "$T/want" | sort > "$D/fit.frag"
 cpus=$(sed 's/.*[-,]//' "$SYS/devices/system/cpu/possible"); cpus=$((cpus + 1)); [ "$cpus" -lt 2 ] && cpus=2
+# added here because the step above would turn KVM from m into y to satisfy it
+[ "$vm" ] && echo CONFIG_MITIGATION_VMSCAPE=y >> "$D/fit.frag"
 printf 'CONFIG_NR_CPUS=%s\nCONFIG_LOCALVERSION="-fit"\n' "$cpus" >> "$D/fit.frag"
 
 cd "$W" || exit 1
@@ -292,9 +307,9 @@ fi
 echo
 sort -u "$T/want" | while read -r o v; do
   grep -q "^CONFIG_$o=" .config && continue
-  case $o in MITIGATION_*) continue;; esac
   echo "  could not turn on: $o"
 done
+[ "$vm" ] && ! grep -q '^CONFIG_MITIGATION_VMSCAPE=y' .config && echo "  could not turn on: MITIGATION_VMSCAPE"
 echo "General kernel: $(grep -c '=[ym]$' "$G") options"
 echo "Yours:          $(grep -c '=[ym]$' .config) options"
 [ "$DRY" ] && exit
@@ -308,6 +323,11 @@ make INSTALL_MOD_STRIP=1 modules_install >> build.log 2>&1 || die "installing mo
 cp arch/x86/boot/bzImage "/boot/vmlinuz-$V-fit" || die "could not copy the kernel to /boot"
 
 # ---- boot entry: copy the one we booted from, swap the kernel ----
+# uc: load processor updates when the file is there. Added after our "linux" line, unless the entry has it.
+uc='  if [ -f /boot/ucode.img ]; then initrd /boot/ucode.img; fi'
+adducode() { awk -v k="vmlinuz-$V-fit " -v uc="$uc" '
+  /^menuentry/ { mine = 0 } index($0, k) { mine = 1 } /ucode\.img/ { mine = 0 }
+  /^}/ { if (mine) print uc; mine = 0 } { print }' "$1" > "$1.uc" && mv "$1.uc" "$1"; }
 img=$(sed -n 's/.*BOOT_IMAGE=\([^ ]*\).*/\1/p' "${CMDLINE:-/proc/cmdline}"); img=${img##*/}
 if ! grep -q "vmlinuz-$V-fit " "$CFG"; then
   awk -v i="$img" -v k="vmlinuz-$V-fit" -v ram="$ram" '
@@ -317,6 +337,7 @@ if ! grep -q "vmlinuz-$V-fit " "$CFG"; then
          if (/^menuentry/) $0 = "menuentry \"Occam (fit)\" {"
          b = b $0 "\n" }
     on && /^}/ { on = 0; if (hit) { printf "%s", b; exit } }' "$CFG" > "$T/entry"
+  adducode "$T/entry"
   if [ "$(grep -c "$V-fit " "$T/entry")" = 1 ]; then
     # older fit kernels stay in the menu, with their version in the name
     awk '/^menuentry "Occam \(fit\)"/ { t = $0; next }
@@ -328,7 +349,7 @@ if ! grep -q "vmlinuz-$V-fit " "$CFG"; then
   else echo "Kernel is in /boot, but I could not add a boot entry. Add one by hand."; fi
 else # already there: only refresh the memory settings on its line
   awk -v k="vmlinuz-$V-fit " -v ram="$ram" 'index($0, k) { gsub(/ (nvme\.max_host_mem_size_mb|swiotlb|[ditu]hash_entries)=[0-9]*/, ""); gsub(/ nomodeset/, ""); if (ram != "") $0 = $0 " " ram } { print }' "$CFG" > "$CFG.new" &&
-    [ "$(wc -l < "$CFG.new")" = "$(wc -l < "$CFG")" ] && cp "$CFG" "$CFG.bak" && mv "$CFG.new" "$CFG"
+    [ "$(wc -l < "$CFG.new")" = "$(wc -l < "$CFG")" ] && adducode "$CFG.new" && cp "$CFG" "$CFG.bak" && mv "$CFG.new" "$CFG"
 fi
 if [ "$spare" ]; then
   mkdir -p /etc/sysctl.d && echo 'vm.percpu_pagelist_high_fraction = 100000' > /etc/sysctl.d/occam-fit.conf

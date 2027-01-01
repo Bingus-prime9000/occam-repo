@@ -1,0 +1,67 @@
+#!/bin/sh
+# mkucode: pack processor updates (microcode) into a file the kernel reads as it starts
+#   mkucode this INTEL AMD OUT   only this computer's processor
+#   mkucode all INTEL AMD OUT    every processor, and OUT.idx, which says where each one is
+#   mkucode cut ALL OUT          take this computer's processor out of an "all" file
+# INTEL and AMD are the folders with Intel's and AMD's files. Says so and fails if there is no update.
+# The kernel wants a cpio archive, not compressed, with one of these two names inside.
+# We write the cpio by hand: a text header, the name, then the data.
+I=kernel/x86/microcode/GenuineIntel.bin
+A=kernel/x86/microcode/AuthenticAMD.bin
+die() { echo "mkucode: $*" >&2; exit 1; }
+
+cpu() { # this processor's file name, the way Intel and AMD name them
+  f=$(sed -n 's/^cpu family[^0-9]*//p;/^$/q' "$C") m=$(sed -n 's/^model[^a-z]*: //p;/^$/q' "$C") s=$(sed -n 's/^stepping[^0-9]*//p;/^$/q' "$C")
+  case $(sed -n 's/^vendor_id.*: //p;/^$/q' "$C") in
+    GenuineIntel) printf '%02x-%02x-%02x\n' "$f" "$m" "$s";;
+    AuthenticAMD) if [ "$f" -lt 21 ]; then echo microcode_amd.bin; else printf 'microcode_amd_fam%02xh.bin\n' "$f"; fi;;
+  esac
+}
+zeros() { head -c "$1" /dev/zero; }
+size() { wc -c < "$1" | tr -d ' '; }
+# Intel processors need the data to start at a multiple of 16 bytes. The header is 110 bytes,
+# so a name padded to 50 makes 160. Padding the end to 16 keeps the next one in line too.
+entry() { # name in the archive, file with the data
+  n=$(size "$2")
+  printf '070701%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X' 1 33188 0 0 1 0 "$n" 0 0 0 0 50 0
+  printf %s "$1"; zeros $((50 - ${#1})); cat "$2"; zeros $(((16 - n % 16) % 16))
+}
+finish() { # the archive's end mark
+  printf '070701%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X' 0 0 0 0 1 0 0 0 0 0 0 11 0
+  printf 'TRAILER!!!'; zeros 8
+}
+name() { case $1 in microcode_amd*) echo $A;; *) echo $I;; esac; }
+one() { { entry "$(name "$c")" "$1" && finish; } > "$2.new" && mv "$2.new" "$2"; }
+
+C=${CPUINFO:-/proc/cpuinfo}
+T=$(mktemp -d) || exit 1
+trap 'rm -rf "$T"' EXIT
+case $1-$# in
+  this-4)
+    c=$(cpu)
+    for f in "$2/$c" "$3/$c"; do [ "$c" ] && [ -f "$f" ] && { one "$f" "$4"; exit; }; done
+    die "no update for this processor (${c:-unknown})";;
+  cut-3)
+    c=$(cpu)
+    set -- "$2" "$3" $(awk -v c="$c" '$1 == c { print $2, $3; exit }' "$2.idx")
+    [ "$4" ] || die "no update for this processor (${c:-unknown})"
+    tail -c +$(($3 + 1)) "$1" | head -c "$4" > "$T/one"
+    [ "$(size "$T/one")" = "$4" ] || die "$1 is damaged"
+    one "$T/one" "$2";;
+  all-4)
+    : > "$T/intel"; : > "$T/amd"; : > "$T/seen"; : > "$T/idx"
+    # Many Intel names hold the same bytes. Keep each once and point every name at it.
+    for f in "$2"/??-??-??; do
+      h=$(sha256sum < "$f"); at=$(awk -v h="${h%% *}" '$1 == h { print $2; exit }' "$T/seen")
+      [ "$at" ] || { at=$((160 + $(size "$T/intel"))); echo "${h%% *} $at" >> "$T/seen"; cat "$f" >> "$T/intel"; }
+      echo "${f##*/} $at $(size "$f")" >> "$T/idx"
+    done
+    at=$(size "$T/intel"); [ "$at" -gt 0 ] || die "no Intel files in $2"
+    at=$((160 + at + (16 - at % 16) % 16 + 160))
+    for f in "$3"/microcode_amd*.bin; do
+      [ -f "$f" ] || die "no AMD files in $3"
+      echo "${f##*/} $at $(size "$f")" >> "$T/idx"; cat "$f" >> "$T/amd"; at=$((at + $(size "$f")))
+    done
+    { entry $I "$T/intel" && entry $A "$T/amd" && finish; } > "$4" && cp "$T/idx" "$4.idx";;
+  *) sed -n '3,5s/^# *//p' "$0"; exit 1;;
+esac

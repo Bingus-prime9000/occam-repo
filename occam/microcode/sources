@@ -1,0 +1,8 @@
+https://github.com/intel/Intel-Linux-Processor-Microcode-Data-Files/archive/refs/tags/microcode-20261110.tar.gz intel
+https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261224/amd-ucode/microcode_amd.bin amd
+https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261224/amd-ucode/microcode_amd_fam15h.bin amd
+https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261224/amd-ucode/microcode_amd_fam16h.bin amd
+https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261224/amd-ucode/microcode_amd_fam17h.bin amd
+https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261224/amd-ucode/microcode_amd_fam19h.bin amd
+https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261224/amd-ucode/microcode_amd_fam1ah.bin amd
+files/mkucode
